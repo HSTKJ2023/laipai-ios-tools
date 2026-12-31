@@ -1,0 +1,127 @@
+name: Build unsigned IPAs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodegen --version
+
+      - name: Generate Xcode projects
+        run: |
+          xcodegen generate --spec LaipaiCalculator/project.yml --project LaipaiCalculator
+          xcodegen generate --spec LaipaiRuler/project.yml --project LaipaiRuler
+
+      - name: Build LaipaiCalculator
+        run: |
+          xcodebuild \
+            -project LaipaiCalculator/LaipaiCalculator.xcodeproj \
+            -scheme LaipaiCalculator \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/calculator \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build
+
+      - name: Build LaipaiRuler
+        run: |
+          xcodebuild \
+            -project LaipaiRuler/LaipaiRuler.xcodeproj \
+            -scheme LaipaiRuler \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/ruler \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            build
+
+      - name: Package IPA files
+        run: |
+          set -euo pipefail
+          CALC_APP=$(find build/calculator -type d -name 'LaipaiCalculator.app' -path '*Release-iphoneos*' | head -n 1)
+          RULER_APP=$(find build/ruler -type d -name 'LaipaiRuler.app' -path '*Release-iphoneos*' | head -n 1)
+          test -n "$CALC_APP"
+          test -n "$RULER_APP"
+          rm -rf dist Payload
+          mkdir -p dist Payload
+          cp -R "$CALC_APP" Payload/LaipaiCalculator.app
+          ditto -c -k --keepParent Payload dist/LaipaiCalculator-unsigned.ipa
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$RULER_APP" Payload/LaipaiRuler.app
+          ditto -c -k --keepParent Payload dist/LaipaiRuler-unsigned.ipa
+          ls -lh dist
+
+      - name: Verify IPA contents
+        run: |
+          set -euo pipefail
+          verify_ipa() {
+            local ipa="$1"
+            local app="$2"
+            local binary="$3"
+            local work
+            work=$(mktemp -d)
+            unzip -q "$ipa" -d "$work"
+            echo "===== $ipa ====="
+            file "$work/Payload/${app}.app/${binary}"
+            unzip -l "$ipa"
+            test -f "$work/Payload/${app}.app/Info.plist"
+            file "$work/Payload/${app}.app/${binary}" | grep -q "Mach-O 64-bit executable arm64"
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$work/Payload/${app}.app/Info.plist"
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$work/Payload/${app}.app/Info.plist"
+          }
+          verify_ipa dist/LaipaiCalculator-unsigned.ipa LaipaiCalculator LaipaiCalculator
+          verify_ipa dist/LaipaiRuler-unsigned.ipa LaipaiRuler LaipaiRuler
+          RULER_PLIST=$(mktemp -d)
+          unzip -q dist/LaipaiRuler-unsigned.ipa -d "$RULER_PLIST"
+          CAMERA_DESC=$(/usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$RULER_PLIST/Payload/LaipaiRuler.app/Info.plist")
+          test "$CAMERA_DESC" = "用于调用摄像头进行全屋定制实景测距量尺"
+
+      - name: Upload IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: laipai-unsigned-ipas
+          path: |
+            dist/LaipaiCalculator-unsigned.ipa
+            dist/LaipaiRuler-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: 莱派家私订造 iOS 工具 v1.0.0
+          body: |
+            未签名 IPA，可用于侧载测试。
+            - LaipaiCalculator-unsigned.ipa（莱派计算器）
+            - LaipaiRuler-unsigned.ipa（莱派量尺仪）
+          files: |
+            dist/LaipaiCalculator-unsigned.ipa
+            dist/LaipaiRuler-unsigned.ipa
+          fail_on_unmatched_files: true
+          generate_release_notes: false
