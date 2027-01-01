@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>迷雾古宅</title>
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0c0a10; touch-action:none; -webkit-user-select:none; user-select:none; }
+    canvas { display:block; width:100%; height:100%; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const ART = {
+    title: loadImg('art/title.png'),
+    hall: loadImg('art/room_hall.png'),
+    study: loadImg('art/room_study.png'),
+    bedroom: loadImg('art/room_bedroom.png'),
+    cellar: loadImg('art/room_cellar.png'),
+    attic: loadImg('art/room_attic.png'),
+    garden: loadImg('art/room_garden.png'),
+    lab: loadImg('art/room_lab.png'),
+    dawn: loadImg('art/ending_dawn.png'),
+    curse: loadImg('art/ending_curse.png'),
+  };
+  const audio = makeAudio(['menu','battle','boss','victory'], ['sfx_ui','sfx_pickup','sfx_unlock','sfx_skill','sfx_win','sfx_lose','sfx_hurt']);
+
+  let W=0,H=0,DPR=1, state='title';
+  let room='hall', inv=[], selected=null, flags={}, text='雾气封住了古宅的大门。';
+  let puzzle=null, ending=null;
+
+  const ROOMS = {
+    hall: {
+      name:'门厅', art:'hall', bgm:'menu',
+      exits:[['书房', 'study', 0.82, 0.42], ['卧室','bedroom',0.18,0.42], ['花园','garden',0.50,0.78]],
+      spots:[
+        { id:'portrait', x:0.50, y:0.28, label:'画像', look:'画像后刻着一行小字：月升之时，灯在第三。' },
+        { id:'umbrella', x:0.22, y:0.70, label:'伞架', take:'铜钥匙', needFlag:null },
+        { id:'door', x:0.50, y:0.50, label:'正门', look:'门锁着。雾在门外翻涌。' },
+      ]
+    },
+    study: {
+      name:'书房', art:'study', bgm:'battle',
+      exits:[['门厅','hall',0.12,0.78], ['阁楼','attic',0.86,0.30]],
+      spots:[
+        { id:'desk', x:0.48, y:0.62, label:'书桌', take:'日记残页' },
+        { id:'safe', x:0.78, y:0.58, label:'保险柜', puzzle:'safe' },
+        { id:'lamp', x:0.30, y:0.40, label:'台灯', look:'灯座可以旋转。' },
+      ]
+    },
+    bedroom: {
+      name:'卧室', art:'bedroom', bgm:'battle',
+      exits:[['门厅','hall',0.86,0.78], ['地窖','cellar',0.18,0.80]],
+      spots:[
+        { id:'music', x:0.62, y:0.48, label:'音乐盒', puzzle:'music' },
+        { id:'pillow', x:0.40, y:0.58, label:'枕下', take:'银怀表' },
+        { id:'mirror', x:0.78, y:0.36, label:'镜子', look:'镜中雾气写出：怀表指向黎明。' },
+      ]
+    },
+    cellar: {
+      name:'地窖', art:'cellar', bgm:'boss',
+      exits:[['卧室','bedroom',0.50,0.18]],
+      spots:[
+        { id:'crate', x:0.30, y:0.62, label:'木箱', take:'空瓶' },
+        { id:'well', x:0.68, y:0.58, label:'枯井', look:'井壁刻着四位数字的前两位：1 9' },
+        { id:'lock', x:0.50, y:0.72, label:'铁栅', puzzle:'cellarlock' },
+      ]
+    },
+    attic: {
+      name:'阁楼', art:'attic', bgm:'boss',
+      exits:[['书房','study',0.14,0.80]],
+      spots:[
+        { id:'chest', x:0.55, y:0.60, label:'旧箱', take:'火柴' },
+        { id:'window', x:0.78, y:0.32, label:'天窗', look:'雾中隐约看见花园石灯。' },
+        { id:'note', x:0.32, y:0.50, label:'墙缝', take:'密码纸条' },
+      ]
+    },
+    garden: {
+      name:'花园', art:'garden', bgm:'menu',
+      exits:[['门厅','hall',0.50,0.18], ['实验室','lab',0.82,0.55]],
+      spots:[
+        { id:'lantern', x:0.36, y:0.48, label:'石灯', puzzle:'lantern' },
+        { id:'herb', x:0.62, y:0.66, label:'雾草', take:'雾草' },
+        { id:'statue', x:0.50, y:0.40, label:'石像', look:'石像底座空着，似乎能放入怀表。', use:'watch' },
+      ]
+    },
+    lab: {
+      name:'实验室', art:'lab', bgm:'boss',
+      exits:[['花园','garden',0.12,0.78]],
+      spots:[
+        { id:'table', x:0.48, y:0.58, label:'实验台', puzzle:'brew' },
+        { id:'journal', x:0.72, y:0.42, label:'实验日志', look:'雾草与空瓶可炼成破雾剂。怀表是宅子的心。' },
+        { id:'final', x:0.50, y:0.30, label:'核心装置', puzzle:'final' },
+      ]
+    }
+  };
+
+  function loadImg(src){ const i=new Image(); i.src=src; return i; }
+  function makeAudio(bgmNames, sfxNames){
+    const bgm={}, sfx={}; let current=null, unlocked=false;
+    bgmNames.forEach(n=>{ const a=new Audio('audio/'+n+'.wav'); a.loop=n!=='victory'; a.preload='auto'; bgm[n]=a; });
+    sfxNames.forEach(n=>{ const a=new Audio('audio/'+n+'.wav'); a.preload='auto'; sfx[n]=a; });
+    return {
+      unlock(){ if(unlocked) return; unlocked=true; Object.values(bgm).forEach(a=>{ a.play().then(()=>{a.pause(); a.currentTime=0;}).catch(()=>{}); }); },
+      bgm(name){ if(current && current!==bgm[name]) current.pause(); current=bgm[name]; if(!current) return; current.volume=0.5; current.play().catch(()=>{}); },
+      play(name){ const src=sfx[name]; if(!src) return; const a=src.cloneNode(); a.volume=0.85; a.play().catch(()=>{}); }
+    };
+  }
+  function resize(){
+    DPR=Math.min(2, window.devicePixelRatio||1);
+    W=Math.floor(window.innerWidth); H=Math.floor(window.innerHeight);
+    canvas.width=Math.floor(W*DPR); canvas.height=Math.floor(H*DPR);
+    canvas.style.width=W+'px'; canvas.style.height=H+'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  function start(){
+    audio.unlock(); audio.play('sfx_ui');
+    room='hall'; inv=[]; selected=null; flags={ taken:{} }; text='你在门厅醒来。先调查四周。';
+    puzzle=null; ending=null; state='play'; audio.bgm('menu');
+  }
+  function has(item){ return inv.indexOf(item)>=0; }
+  function give(item){ if (!has(item)) inv.push(item); audio.play('sfx_pickup'); }
+  function takeSpot(spot){
+    if (!spot.take) return false;
+    if (flags.taken[spot.id]){ text='这里已经空了。'; return true; }
+    flags.taken[spot.id]=true; give(spot.take); text='获得：'+spot.take; return true;
+  }
+  function combine(){
+    if (!selected){ text='先点选一件物品。'; return; }
+    const a=selected;
+    if ((a==='雾草' && has('空瓶')) || (a==='空瓶' && has('雾草'))){
+      inv=inv.filter(i=>i!=='雾草' && i!=='空瓶'); give('破雾剂'); text='你炼出了破雾剂。'; selected=null; return;
+    }
+    if ((a==='火柴' && has('日记残页')) || (a==='日记残页' && has('火柴'))){
+      flags.readDiary=true; text='火光下，日记写着：保险柜密码是 1894。'; selected=null; audio.play('sfx_unlock'); return;
+    }
+    text='这两样东西无法组合。';
+  }
+  function openPuzzle(kind){
+    puzzle={ kind, input:'', seq:[] };
+    if (kind==='safe') text='保险柜需要四位密码。';
+    if (kind==='music') text='音乐盒有四个音键，按日记提示的顺序？先去读日记。';
+    if (kind==='cellarlock') text='铁栅需要铜钥匙。';
+    if (kind==='lantern') text='第三盏？画像说灯在第三。点击点燃。';
+    if (kind==='brew') text='把破雾剂放到实验台。';
+    if (kind==='final') text='核心装置等待宅子的心。';
+  }
+  function puzzleKey(k){
+    if (!puzzle) return;
+    if (k==='OK'){
+      if (puzzle.kind==='safe'){
+        if (puzzle.input==='1894'){ give('黄铜徽章'); flags.safe=true; text='保险柜打开，得到黄铜徽章。'; puzzle=null; audio.play('sfx_unlock'); }
+        else { text='密码错误。'; audio.play('sfx_hurt'); puzzle.input=''; }
+      }
+      return;
+    }
+    if (k==='CLR'){ puzzle.input=''; return; }
+    if (puzzle.input.length<4) puzzle.input += k;
+  }
+  function musicNote(n){
+    puzzle.seq.push(n); audio.play('sfx_ui');
+    const need=[1,3,2,4];
+    if (puzzle.seq.length===4){
+      if (puzzle.seq.join('')===need.join('') && flags.readDiary){ give('乐谱残页'); flags.music=true; text='音乐盒打开，得到乐谱残页。'; puzzle=null; audio.play('sfx_unlock'); }
+      else { text='旋律不对，音乐盒重新闭合。'; puzzle.seq=[]; audio.play('sfx_hurt'); }
+    }
+  }
+  function resolveFinal(choice){
+    if (choice==='dawn'){
+      if (has('银怀表') && has('破雾剂') && has('黄铜徽章')){
+        ending='dawn'; state='ending'; audio.play('sfx_win'); audio.bgm('victory');
+      } else { text='还缺少怀表、破雾剂或徽章。'; }
+    } else if (choice==='curse'){
+      ending='curse'; state='ending'; audio.play('sfx_lose'); audio.bgm('boss');
+    } else {
+      ending='stay'; state='ending'; audio.play('sfx_skill'); audio.bgm('menu');
+    }
+    puzzle=null;
+  }
+
+  function drawCover(img){
+    if (!img.complete || !img.naturalWidth){ ctx.fillStyle='#16121a'; ctx.fillRect(0,0,W,H); return; }
+    const ir=img.naturalWidth/img.naturalHeight, r=W/H; let dw,dh,dx,dy;
+    if (ir>r){ dh=H; dw=H*ir; dx=(W-dw)/2; dy=0; } else { dw=W; dh=W/ir; dx=0; dy=(H-dh)/2; }
+    ctx.drawImage(img,dx,dy,dw,dh);
+  }
+  function draw(){
+    if (state==='title'){
+      drawCover(ART.title);
+      ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle='#efe6f6'; ctx.textAlign='center'; ctx.font='bold 40px sans-serif'; ctx.fillText('迷雾古宅', W/2, H*0.42);
+      ctx.font='18px sans-serif'; ctx.fillText('探索房间 · 收集组合 · 解开谜题 · 多重结局', W/2, H*0.50);
+      ctx.fillStyle='#e6d2ff'; ctx.font='22px sans-serif'; ctx.fillText('点击进入古宅', W/2, H*0.62);
+      return;
+    }
+    if (state==='ending'){
+      drawCover(ending==='dawn' ? ART.dawn : ending==='curse' ? ART.curse : ART.hall);
+      ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle='#ffe7a8'; ctx.textAlign='center'; ctx.font='bold 28px sans-serif';
+      const line = ending==='dawn' ? '破晓结局：雾散，你带着怀表离开古宅。'
+        : ending==='curse' ? '诅咒结局：你吞下未完成的药剂，成为新的守宅人。'
+        : '徘徊结局：你留下怀表，永远困在雾中回廊。';
+      wrap(line, W/2, H*0.46, W*0.8, 28);
+      ctx.font='16px sans-serif'; ctx.fillText('点击返回标题', W/2, H*0.66);
+      return;
+    }
+    const R=ROOMS[room];
+    drawCover(ART[R.art]);
+    ctx.fillStyle='rgba(0,0,0,0.22)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff'; ctx.font='16px sans-serif'; ctx.textAlign='left';
+    ctx.fillText(R.name, 14, 24);
+    wrap(text, 14, H-118, W-28, 18);
+
+    R.spots.forEach(s => hotspot(s.x*W, s.y*H, s.label, '#f0d48a'));
+    R.exits.forEach(e => hotspot(e[2]*W, e[3]*H, '→'+e[0], '#9ad7ff'));
+
+    ctx.fillStyle='rgba(10,8,14,0.78)'; ctx.fillRect(0, H-78, W, 78);
+    ctx.fillStyle='#ddd'; ctx.textAlign='left'; ctx.font='13px sans-serif'; ctx.fillText('物品栏  点击选择，再点“组合”', 10, H-60);
+    inv.forEach((it,i)=>{
+      ctx.fillStyle = selected===it ? '#6a4b8a' : '#2a2433';
+      ctx.fillRect(10+i*78, H-48, 72, 32);
+      ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.fillText(it, 46+i*78, H-28);
+    });
+    ctx.fillStyle='#3d4a38'; ctx.fillRect(W-86, H-48, 74, 32);
+    ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.fillText('组合', W-49, H-28);
+
+    if (puzzle) drawPuzzle();
+  }
+  function hotspot(x,y,label,color){
+    ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.arc(x,y,18,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle=color; ctx.lineWidth=2; ctx.stroke();
+    ctx.fillStyle=color; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.fillText(label, x, y+32);
+  }
+  function wrap(str,x,y,max,lh){
+    ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='15px sans-serif';
+    let line='', yy=y;
+    for (const ch of str){
+      if (ctx.measureText(line+ch).width>max){ ctx.fillText(line,x,yy); line=ch; yy+=lh; }
+      else line+=ch;
+    }
+    ctx.fillText(line,x,yy);
+  }
+  function drawPuzzle(){
+    ctx.fillStyle='rgba(8,6,12,0.88)'; ctx.fillRect(W*0.12, H*0.22, W*0.76, H*0.46);
+    ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.font='16px sans-serif';
+    ctx.fillText(text, W/2, H*0.28);
+    if (puzzle.kind==='safe'){
+      ctx.font='24px sans-serif'; ctx.fillText(puzzle.input.padEnd(4,'·'), W/2, H*0.34);
+      const keys=['1','2','3','4','5','6','7','8','9','CLR','0','OK'];
+      keys.forEach((k,i)=>{
+        const x=W*0.28+(i%3)*W*0.16, y=H*0.40+Math.floor(i/3)*36;
+        ctx.fillStyle='#2c2438'; ctx.fillRect(x,y,W*0.12,30);
+        ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.fillText(k, x+W*0.06, y+20);
+      });
+    } else if (puzzle.kind==='music'){
+      [1,2,3,4].forEach((n,i)=>{
+        ctx.fillStyle='#3a2c4a'; ctx.fillRect(W*0.22+i*W*0.14, H*0.40, W*0.12, 50);
+        ctx.fillStyle='#fff'; ctx.fillText('音'+n, W*0.28+i*W*0.14, H*0.40+30);
+      });
+    } else if (puzzle.kind==='final'){
+      choiceBtn(W*0.30, H*0.46, '放入怀表，迎接黎明');
+      choiceBtn(W*0.30, H*0.54, '饮下未完成药剂');
+      choiceBtn(W*0.30, H*0.62, '转身离开装置');
+    } else {
+      ctx.fillText('点击确认互动 / 再点空白关闭', W/2, H*0.50);
+    }
+  }
+  function choiceBtn(x,y,label){
+    ctx.fillStyle='#3a2c4a'; ctx.fillRect(x,y,W*0.40,32);
+    ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.fillText(label, x+W*0.20, y+21);
+  }
+
+  function handle(x,y){
+    audio.unlock();
+    if (state==='title'){ start(); return; }
+    if (state==='ending'){ state='title'; audio.bgm('menu'); return; }
+    if (puzzle){
+      if (puzzle.kind==='safe'){
+        const keys=['1','2','3','4','5','6','7','8','9','CLR','0','OK'];
+        keys.forEach((k,i)=>{
+          const kx=W*0.28+(i%3)*W*0.16, ky=H*0.40+Math.floor(i/3)*36;
+          if (x>kx && x<kx+W*0.12 && y>ky && y<ky+30) puzzleKey(k);
+        });
+        return;
+      }
+      if (puzzle.kind==='music'){
+        [1,2,3,4].forEach((n,i)=>{ if (x>W*0.22+i*W*0.14 && x<W*0.34+i*W*0.14 && y>H*0.40 && y<H*0.40+50) musicNote(n); });
+        return;
+      }
+      if (puzzle.kind==='final'){
+        if (y>H*0.46 && y<H*0.46+32) return resolveFinal('dawn');
+        if (y>H*0.54 && y<H*0.54+32) return resolveFinal('curse');
+        if (y>H*0.62 && y<H*0.62+32) return resolveFinal('stay');
+        return;
+      }
+      if (puzzle.kind==='cellarlock'){
+        if (has('铜钥匙')){ flags.cellar=true; give('地下室笔记'); text='铁栅打开。笔记写着密码后两位：9 4'; puzzle=null; audio.play('sfx_unlock'); }
+        else { text='需要铜钥匙。'; puzzle=null; }
+        return;
+      }
+      if (puzzle.kind==='lantern'){ flags.lantern=true; text='第三盏石灯亮起，实验室的门缝透出光。'; puzzle=null; audio.play('sfx_unlock'); return; }
+      if (puzzle.kind==='brew'){
+        if (has('破雾剂')){ flags.brew=true; text='破雾剂被注入装置，雾开始变薄。'; puzzle=null; audio.play('sfx_skill'); }
+        else { text='需要先组合出破雾剂。'; puzzle=null; }
+        return;
+      }
+      puzzle=null; return;
+    }
+    if (y>H-52 && y<H-16){
+      if (x>W-86){ combine(); return; }
+      inv.forEach((it,i)=>{ if (x>10+i*78 && x<82+i*78){ selected = selected===it?null:it; text='选中：'+it; audio.play('sfx_ui'); } });
+      return;
+    }
+    const R=ROOMS[room];
+    for (const e of R.exits){
+      if (Math.hypot(x-e[2]*W, y-e[3]*H)<28){
+        if (e[1]==='lab' && !flags.lantern){ text='实验室的门被雾锁住，先点亮花园石灯。'; return; }
+        room=e[1]; text='你来到'+ROOMS[room].name+'。'; audio.play('sfx_ui'); audio.bgm(ROOMS[room].bgm); return;
+      }
+    }
+    for (const s of R.spots){
+      if (Math.hypot(x-s.x*W, y-s.y*H)<28){
+        audio.play('sfx_ui');
+        if (s.use==='watch'){
+          if (selected==='银怀表' || has('银怀表')){ text='你把怀表贴近石像，远处传来齿轮声。核心装置似乎醒了一瞬。'; flags.statue=true; audio.play('sfx_unlock'); }
+          else text=s.look;
+          return;
+        }
+        if (s.take){ takeSpot(s); return; }
+        if (s.look){ text=s.look; return; }
+        if (s.puzzle){
+          if (s.puzzle==='final' && !(flags.brew && has('黄铜徽章'))){ text='装置仍沉睡着。需要破雾剂与黄铜徽章。'; return; }
+          openPuzzle(s.puzzle); return;
+        }
+      }
+    }
+  }
+
+  canvas.addEventListener('touchstart', e=>{ e.preventDefault(); const t=e.changedTouches[0]; handle(t.clientX,t.clientY); }, {passive:false});
+  canvas.addEventListener('mousedown', e=> handle(e.clientX,e.clientY));
+
+  audio.bgm('menu');
+  function loop(){ draw(); requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

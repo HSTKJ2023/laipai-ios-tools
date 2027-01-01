@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>影刃破阵</title>
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#07060a; touch-action:none; -webkit-user-select:none; user-select:none; }
+    canvas { display:block; width:100%; height:100%; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const ART = {
+    title: loadImg('art/title.png'),
+    stages: [loadImg('art/stage_bamboo.png'), loadImg('art/stage_temple.png'), loadImg('art/stage_peak.png')],
+    boss: loadImg('art/boss_warlord.png'),
+    hero: loadImg('art/hero_portrait.png'),
+  };
+  const audio = makeAudio(['menu','battle','boss','victory'], ['sfx_ui','sfx_hit','sfx_dash','sfx_hurt','sfx_skill','sfx_win','sfx_lose','sfx_boom']);
+
+  let W = 0, H = 0, DPR = 1;
+  let state = 'title';
+  let stage = 0, wave = 0, score = 0, combo = 0, comboTimer = 0;
+  let shake = 0, hitstop = 0, flash = 0;
+  const keys = { x:0, y:0 };
+  const joy = { active:false, id:null, ox:0, oy:0, x:0, y:0 };
+  const player = { x:0, y:0, vx:0, vy:0, hp:100, max:100, face:1, atk:0, comboStep:0, dash:0, dashCd:0, ult:0, ultCd:0, inv:0, hurt:0 };
+  let enemies = [], particles = [], slashes = [], floaters = [];
+  let spawnQueue = 0, spawnTimer = 0, bossSpawned = false, stageClearTimer = 0;
+
+  function loadImg(src) { const i = new Image(); i.src = src; return i; }
+  function makeAudio(bgmNames, sfxNames) {
+    const bgm = {}; const sfx = {};
+    bgmNames.forEach(n => { const a = new Audio('audio/' + n + '.wav'); a.loop = n !== 'victory'; a.preload = 'auto'; bgm[n] = a; });
+    sfxNames.forEach(n => { const a = new Audio('audio/' + n + '.wav'); a.preload = 'auto'; sfx[n] = a; });
+    let current = null, unlocked = false;
+    return {
+      unlock() {
+        if (unlocked) return;
+        unlocked = true;
+        Object.values(bgm).forEach(a => { a.play().then(() => { a.pause(); a.currentTime = 0; }).catch(()=>{}); });
+      },
+      bgm(name) {
+        if (current && current !== bgm[name]) { current.pause(); }
+        current = bgm[name];
+        if (!current) return;
+        current.volume = 0.55;
+        current.play().catch(()=>{});
+      },
+      stop() { if (current) current.pause(); },
+      play(name) {
+        const src = sfx[name]; if (!src) return;
+        const a = src.cloneNode(); a.volume = 0.85; a.play().catch(()=>{});
+      }
+    };
+  }
+
+  function resize() {
+    DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = Math.floor(window.innerWidth);
+    H = Math.floor(window.innerHeight);
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function resetPlayer() {
+    player.x = W * 0.28; player.y = H * 0.62;
+    player.vx = player.vy = 0; player.hp = player.max;
+    player.atk = 0; player.comboStep = 0; player.dash = 0; player.dashCd = 0;
+    player.ult = 0; player.ultCd = 0; player.inv = 0; player.hurt = 0;
+  }
+
+  function startGame() {
+    audio.unlock(); audio.play('sfx_ui'); audio.bgm('battle');
+    stage = 0; score = 0; combo = 0; startStage();
+  }
+  function startStage() {
+    state = 'play'; wave = 0; bossSpawned = false; enemies = []; particles = []; slashes = []; floaters = [];
+    resetPlayer(); nextWave();
+  }
+  function nextWave() {
+    wave += 1;
+    if (wave <= 3) {
+      spawnQueue = 3 + wave + stage;
+      spawnTimer = 0.2;
+      bossSpawned = false;
+    } else if (!bossSpawned) {
+      spawnBoss();
+    }
+  }
+  function spawnEnemy() {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    enemies.push({
+      type: 'mob', x: side < 0 ? -40 : W + 40, y: H * (0.42 + Math.random() * 0.38),
+      hp: 28 + stage * 10 + wave * 4, max: 28 + stage * 10 + wave * 4,
+      spd: 70 + stage * 12, r: 22, atkCd: 0.6 + Math.random(), hurt: 0, face: -side
+    });
+  }
+  function spawnBoss() {
+    bossSpawned = true;
+    audio.bgm('boss');
+    enemies.push({
+      type: 'boss', x: W * 0.78, y: H * 0.55, hp: 420 + stage * 180, max: 420 + stage * 180,
+      spd: 55 + stage * 8, r: 54, atkCd: 1.1, hurt: 0, face: -1, phase: 0
+    });
+  }
+
+  function addParticle(x, y, color, n, spd) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = spd * (0.3 + Math.random());
+      particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.35 + Math.random() * 0.3, color, r: 2 + Math.random() * 3 });
+    }
+  }
+  function floater(x, y, text, color) { floaters.push({ x, y, text, color, life: 0.7 }); }
+
+  function attack() {
+    if (state !== 'play' || player.atk > 0 || player.dash > 0) return;
+    player.comboStep = (player.comboStep % 3) + 1;
+    player.atk = player.comboStep === 3 ? 0.28 : 0.18;
+    const reach = player.comboStep === 3 ? 92 : 70;
+    const dmg = player.comboStep === 3 ? 22 : 12;
+    slashes.push({ x: player.x + player.face * 36, y: player.y - 10, face: player.face, life: 0.16, reach, heavy: player.comboStep === 3 });
+    audio.play('sfx_hit');
+    enemies.forEach(e => {
+      const dx = e.x - player.x, dy = e.y - player.y;
+      if (Math.abs(dy) < 48 && dx * player.face > -10 && Math.abs(dx) < reach + e.r) hitEnemy(e, dmg, player.face * (player.comboStep === 3 ? 280 : 160));
+    });
+  }
+  function dash() {
+    if (state !== 'play' || player.dashCd > 0) return;
+    player.dash = 0.16; player.dashCd = 0.85; player.inv = 0.22;
+    const dir = (keys.x || player.face);
+    player.vx = dir * 720; player.face = dir >= 0 ? 1 : -1;
+    audio.play('sfx_dash');
+    addParticle(player.x, player.y, '#9ad7ff', 10, 180);
+  }
+  function ultimate() {
+    if (state !== 'play' || player.ultCd > 0) return;
+    player.ult = 0.45; player.ultCd = 7.5; player.inv = 0.45;
+    audio.play('sfx_skill'); shake = 10; flash = 0.2;
+    enemies.forEach(e => {
+      if (Math.hypot(e.x - player.x, e.y - player.y) < 210) hitEnemy(e, 48, Math.sign(e.x - player.x) * 320);
+    });
+    addParticle(player.x, player.y, '#ffd27a', 28, 280);
+  }
+  function hitEnemy(e, dmg, knock) {
+    e.hp -= dmg; e.hurt = 0.12; e.x += knock * 0.04;
+    hitstop = 0.045; combo += 1; comboTimer = 1.4; score += dmg * (1 + Math.floor(combo / 5));
+    floater(e.x, e.y - e.r, String(dmg), '#ffe08a');
+    addParticle(e.x, e.y, '#ffefc2', 8, 160);
+    if (e.hp <= 0) {
+      addParticle(e.x, e.y, e.type === 'boss' ? '#ff6b4a' : '#d9d9d9', 18, 220);
+      audio.play(e.type === 'boss' ? 'sfx_boom' : 'sfx_hit');
+      score += e.type === 'boss' ? 800 : 80;
+    }
+  }
+
+  function update(dt) {
+    if (hitstop > 0) { hitstop -= dt; return; }
+    if (shake > 0) shake = Math.max(0, shake - dt * 28);
+    if (flash > 0) flash -= dt;
+    if (comboTimer > 0) { comboTimer -= dt; if (comboTimer <= 0) combo = 0; }
+    particles.forEach(p => { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 220 * dt; });
+    particles = particles.filter(p => p.life > 0);
+    slashes.forEach(s => s.life -= dt); slashes = slashes.filter(s => s.life > 0);
+    floaters.forEach(f => { f.life -= dt; f.y -= 28 * dt; }); floaters = floaters.filter(f => f.life > 0);
+
+    if (state !== 'play') return;
+    player.atk = Math.max(0, player.atk - dt);
+    player.dash = Math.max(0, player.dash - dt);
+    player.dashCd = Math.max(0, player.dashCd - dt);
+    player.ult = Math.max(0, player.ult - dt);
+    player.ultCd = Math.max(0, player.ultCd - dt);
+    player.inv = Math.max(0, player.inv - dt);
+    player.hurt = Math.max(0, player.hurt - dt);
+
+    const ax = keys.x, ay = keys.y;
+    if (player.dash <= 0) {
+      player.vx = ax * 240;
+      player.vy = ay * 200;
+      if (ax) player.face = ax > 0 ? 1 : -1;
+    } else {
+      player.vy *= 0.2;
+    }
+    player.x = Math.max(36, Math.min(W - 36, player.x + player.vx * dt));
+    player.y = Math.max(H * 0.38, Math.min(H * 0.86, player.y + player.vy * dt));
+
+    if (spawnQueue > 0) {
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) { spawnEnemy(); spawnQueue--; spawnTimer = 0.55; }
+    }
+
+    enemies.forEach(e => {
+      e.hurt = Math.max(0, e.hurt - dt);
+      e.atkCd -= dt;
+      const dx = player.x - e.x, dy = player.y - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      e.face = dx >= 0 ? 1 : -1;
+      const chase = e.type === 'boss' ? e.spd * (e.hp < e.max * 0.45 ? 1.35 : 1) : e.spd;
+      if (dist > e.r + 28) { e.x += dx / dist * chase * dt; e.y += dy / dist * chase * 0.7 * dt; }
+      e.x = Math.max(30, Math.min(W - 30, e.x));
+      e.y = Math.max(H * 0.38, Math.min(H * 0.86, e.y));
+      if (e.atkCd <= 0 && dist < e.r + 34 && player.inv <= 0) {
+        const dmg = e.type === 'boss' ? 16 : 8;
+        player.hp -= dmg; player.hurt = 0.2; player.inv = 0.45; e.atkCd = e.type === 'boss' ? 0.9 : 1.15;
+        audio.play('sfx_hurt'); shake = 7; floater(player.x, player.y - 30, '-' + dmg, '#ff6b6b');
+        if (player.hp <= 0) { player.hp = 0; state = 'lose'; audio.play('sfx_lose'); audio.bgm('menu'); }
+      }
+      if (e.type === 'boss' && e.hp < e.max * 0.5 && e.phase === 0) { e.phase = 1; e.atkCd = 0.3; }
+    });
+    enemies = enemies.filter(e => e.hp > 0);
+
+    if (spawnQueue <= 0 && enemies.length === 0) {
+      if (wave < 3) nextWave();
+      else if (!bossSpawned) nextWave();
+      else {
+        stageClearTimer = 1.4; state = 'clear';
+        if (stage >= 2) { state = 'win'; audio.play('sfx_win'); audio.bgm('victory'); }
+      }
+    }
+    if (state === 'clear') {
+      stageClearTimer -= dt;
+      if (stageClearTimer <= 0) { stage += 1; audio.bgm('battle'); startStage(); }
+    }
+  }
+
+  function drawBar(x, y, w, h, ratio, fg, bg) {
+    ctx.fillStyle = bg; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = fg; ctx.fillRect(x, y, w * Math.max(0, ratio), h);
+  }
+  function drawCover(img) {
+    if (!img.complete || !img.naturalWidth) { ctx.fillStyle = '#101018'; ctx.fillRect(0, 0, W, H); return; }
+    const ir = img.naturalWidth / img.naturalHeight, r = W / H;
+    let dw, dh, dx, dy;
+    if (ir > r) { dh = H; dw = H * ir; dx = (W - dw) / 2; dy = 0; }
+    else { dw = W; dh = W / ir; dx = 0; dy = (H - dh) / 2; }
+    ctx.drawImage(img, dx, dy, dw, dh);
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    if (state === 'title') {
+      drawCover(ART.title);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, W, H);
+      if (ART.hero.complete) ctx.drawImage(ART.hero, W * 0.08, H * 0.18, Math.min(220, W * 0.28), Math.min(220, W * 0.28));
+      ctx.fillStyle = '#f4e6c8'; ctx.font = 'bold 42px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('影刃破阵', W / 2, H * 0.42);
+      ctx.font = '18px sans-serif'; ctx.fillStyle = '#ddd';
+      ctx.fillText('虚拟摇杆移动 · 连击 / 闪避 / 奥义', W / 2, H * 0.50);
+      ctx.fillStyle = '#ffdf8a'; ctx.font = '22px sans-serif';
+      ctx.fillText('点击屏幕开始', W / 2, H * 0.62);
+      ctx.restore(); return;
+    }
+
+    drawCover(ART.stages[Math.min(stage, 2)]);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(0, 0, W, H);
+
+    slashes.forEach(s => {
+      ctx.strokeStyle = s.heavy ? 'rgba(255,220,120,0.95)' : 'rgba(220,240,255,0.9)';
+      ctx.lineWidth = s.heavy ? 8 : 5;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.reach * 0.7, s.face > 0 ? -0.9 : Math.PI - 0.9, s.face > 0 ? 0.9 : Math.PI + 0.9);
+      ctx.stroke();
+    });
+
+    enemies.forEach(e => {
+      ctx.save();
+      ctx.translate(e.x, e.y);
+      ctx.scale(e.face, 1);
+      if (e.type === 'boss' && ART.boss.complete) {
+        ctx.globalAlpha = e.hurt > 0 ? 0.6 : 1;
+        ctx.drawImage(ART.boss, -e.r, -e.r * 1.2, e.r * 2, e.r * 2.2);
+      } else {
+        ctx.fillStyle = e.hurt > 0 ? '#fff' : '#8b2d3a';
+        ctx.beginPath(); ctx.arc(0, 0, e.r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f2d2a2'; ctx.beginPath(); ctx.arc(6, -6, 7, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+      drawBar(e.x - e.r, e.y - e.r - 12, e.r * 2, 6, e.hp / e.max, '#ff5a5a', '#2a1010');
+    });
+
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.scale(player.face, 1);
+    ctx.globalAlpha = player.inv > 0 ? 0.55 : 1;
+    ctx.fillStyle = player.hurt > 0 ? '#fff' : '#d7e7ff';
+    ctx.beginPath(); ctx.ellipse(0, 0, 18, 26, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#1b2433'; ctx.fillRect(8, -22, 28, 5);
+    ctx.restore();
+
+    particles.forEach(p => { ctx.globalAlpha = Math.max(0, p.life * 2); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); });
+    ctx.globalAlpha = 1;
+    floaters.forEach(f => { ctx.globalAlpha = Math.max(0, f.life * 1.4); ctx.fillStyle = f.color; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(f.text, f.x, f.y); });
+    ctx.globalAlpha = 1;
+
+    // HUD
+    const pad = 16 + (window.visualViewport ? 0 : 0);
+    drawBar(pad, 18, 180, 14, player.hp / player.max, '#6dff9a', '#1a1a1a');
+    ctx.fillStyle = '#fff'; ctx.font = '14px sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText('生命 ' + Math.ceil(player.hp) + '   关卡 ' + (stage + 1) + '/3   波次 ' + Math.min(wave, 3) + '/3', pad, 50);
+    ctx.fillText('得分 ' + score + (combo > 1 ? '   连击 x' + combo : ''), pad, 70);
+    const boss = enemies.find(e => e.type === 'boss');
+    if (boss) { drawBar(W * 0.25, 18, W * 0.5, 12, boss.hp / boss.max, '#ff784e', '#2a1010'); ctx.textAlign = 'center'; ctx.fillText('破阵魔将', W / 2, 46); }
+
+    // joystick
+    const jx = 90, jy = H - 100;
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(jx, jy, 54, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(jx + keys.x * 28, jy + keys.y * 28, 22, 0, Math.PI * 2); ctx.fill();
+
+    drawBtn(W - 86, H - 92, 38, '斩', '#c94b4b');
+    drawBtn(W - 168, H - 70, 32, '闪', player.dashCd > 0 ? '#555' : '#3d7ea6');
+    drawBtn(W - 168, H - 150, 32, '奥', player.ultCd > 0 ? '#555' : '#b8860b');
+
+    if (flash > 0) { ctx.fillStyle = 'rgba(255,240,200,' + flash + ')'; ctx.fillRect(0, 0, W, H); }
+    if (state === 'clear') banner('关卡突破');
+    if (state === 'win') banner('破阵成功  得分 ' + score);
+    if (state === 'lose') banner('败北  点击重试');
+    ctx.restore();
+  }
+  function drawBtn(x, y, r, label, color) {
+    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(label, x, y + 6);
+  }
+  function banner(text) {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, H * 0.38, W, 90);
+    ctx.fillStyle = '#ffe7a8'; ctx.font = 'bold 32px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(text, W / 2, H * 0.38 + 56);
+  }
+
+  function hitBtn(x, y, bx, by, r) { return Math.hypot(x - bx, y - by) <= r + 8; }
+
+  function pointerDown(id, x, y) {
+    audio.unlock();
+    if (state === 'title') { startGame(); return; }
+    if (state === 'win' || state === 'lose') { state = 'title'; audio.bgm('menu'); return; }
+    if (state !== 'play') return;
+    if (hitBtn(x, y, W - 86, H - 92, 38)) { attack(); return; }
+    if (hitBtn(x, y, W - 168, H - 70, 32)) { dash(); return; }
+    if (hitBtn(x, y, W - 168, H - 150, 32)) { ultimate(); return; }
+    if (x < W * 0.45) { joy.active = true; joy.id = id; joy.ox = 90; joy.oy = H - 100; updateJoy(x, y); }
+  }
+  function updateJoy(x, y) {
+    let dx = x - joy.ox, dy = y - joy.oy;
+    const m = Math.hypot(dx, dy) || 1;
+    const max = 54;
+    if (m > max) { dx = dx / m * max; dy = dy / m * max; }
+    keys.x = dx / max; keys.y = dy / max;
+  }
+  function pointerUp(id) {
+    if (joy.active && joy.id === id) { joy.active = false; joy.id = null; keys.x = 0; keys.y = 0; }
+  }
+
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); for (const t of e.changedTouches) pointerDown(t.identifier, t.clientX, t.clientY); }, { passive:false });
+  canvas.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) if (joy.active && t.identifier === joy.id) updateJoy(t.clientX, t.clientY); }, { passive:false });
+  canvas.addEventListener('touchend', e => { e.preventDefault(); for (const t of e.changedTouches) pointerUp(t.identifier); }, { passive:false });
+  canvas.addEventListener('mousedown', e => pointerDown('mouse', e.clientX, e.clientY));
+  canvas.addEventListener('mousemove', e => { if (joy.active) updateJoy(e.clientX, e.clientY); });
+  window.addEventListener('mouseup', () => pointerUp('mouse'));
+  window.addEventListener('keydown', e => {
+    if (e.key === 'j' || e.key === ' ') attack();
+    if (e.key === 'k') dash();
+    if (e.key === 'l') ultimate();
+    if (e.key === 'ArrowLeft') keys.x = -1;
+    if (e.key === 'ArrowRight') keys.x = 1;
+    if (e.key === 'ArrowUp') keys.y = -1;
+    if (e.key === 'ArrowDown') keys.y = 1;
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') keys.x = 0;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') keys.y = 0;
+  });
+
+  audio.bgm('menu');
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    update(dt); draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

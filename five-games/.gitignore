@@ -1,0 +1,13 @@
+# Generated during CI / local asset builds. Do not commit large binaries.
+**/AppIcon.png
+**/Game/art/
+**/Game/audio/
+**/__pycache__/
+**/*.xcodeproj/
+**/xcuserdata/
+**/DerivedData/
+dist/
+Payload/
+*.ipa
+*.wav
+*.xcarchive
