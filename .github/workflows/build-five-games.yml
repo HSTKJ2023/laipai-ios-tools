@@ -1,0 +1,130 @@
+name: Build Five iOS Games
+
+on:
+  push:
+    paths:
+      - "five-games/**"
+      - ".github/workflows/build-five-games.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and Python deps
+        run: |
+          brew install xcodegen
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pillow numpy
+          xcodebuild -version
+          xcodegen --version
+          python3 -c "import PIL, numpy; print('pillow', PIL.__version__, 'numpy', numpy.__version__)"
+
+      - name: Generate original art, icons, and WAV audio
+        run: python3 -u five-games/generate_assets.py
+
+      - name: Build and package five unsigned IPAs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          build_one() {
+            local name="$1"
+            local ipa_name="$2"
+            local bundle_id="$3"
+            local display_name="$4"
+            echo "===== Building ${name} ====="
+            xcodegen generate --spec "five-games/${name}/project.yml" --project "five-games/${name}"
+            xcodebuild \
+              -project "five-games/${name}/${name}.xcodeproj" \
+              -scheme "${name}" \
+              -sdk iphoneos \
+              -configuration Release \
+              -derivedDataPath "build/${name}" \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+            local app
+            app=$(find "build/${name}" -type d -name "${name}.app" -path '*Release-iphoneos*' | head -n 1)
+            test -n "$app"
+            rm -rf Payload
+            mkdir -p Payload
+            cp -R "$app" "Payload/${name}.app"
+            rm -f "dist/${ipa_name}"
+            ditto -c -k --sequesterRsrc --keepParent Payload "dist/${ipa_name}"
+            rm -rf Payload
+
+            local work
+            work=$(mktemp -d)
+            unzip -q "dist/${ipa_name}" -d "$work"
+            local binary="$work/Payload/${name}.app/${name}"
+            echo "----- verify ${ipa_name} -----"
+            file "$binary"
+            file "$binary" | grep -q "Mach-O 64-bit executable arm64"
+            test -f "$work/Payload/${name}.app/Info.plist"
+            local got_id got_name
+            got_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$work/Payload/${name}.app/Info.plist")
+            got_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$work/Payload/${name}.app/Info.plist")
+            echo "CFBundleIdentifier=${got_id}"
+            echo "CFBundleDisplayName=${got_name}"
+            test "$got_id" = "$bundle_id"
+            test "$got_name" = "$display_name"
+            test -f "$work/Payload/${name}.app/Game/index.html"
+            test -d "$work/Payload/${name}.app/Game/art"
+            test -d "$work/Payload/${name}.app/Game/audio"
+            rm -rf "$work"
+          }
+
+          build_one ShadowBlade "1_动作_影刃破阵.ipa" "com.hsgame.shadowblade" "影刃破阵"
+          build_one StarStrike "2_射击_星海突击.ipa" "com.hsgame.starstrike" "星海突击"
+          build_one QingyunRPG "3_角色扮演_青云问道录.ipa" "com.hsgame.qingyunrpg" "青云问道录"
+          build_one IronBastion "4_策略_铁壁防线.ipa" "com.hsgame.ironbastion" "铁壁防线"
+          build_one MistManor "5_冒险_迷雾古宅.ipa" "com.hsgame.mistmanor" "迷雾古宅"
+
+      - name: Print IPA sizes and enforce bounds
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          dist = Path("dist")
+          ipas = sorted(dist.glob("*.ipa"))
+          if len(ipas) != 5:
+              raise SystemExit(f"expected 5 IPA files, found {len(ipas)}")
+          print("===== IPA sizes =====")
+          failed = False
+          for p in ipas:
+              mb = p.stat().st_size / (1024 * 1024)
+              print(f"{p.name}: {p.stat().st_size} bytes ({mb:.2f} MB)")
+              if mb < 40 or mb > 62:
+                  print(f"ERROR: {p.name} is outside 40-62 MB")
+                  failed = True
+          if failed:
+              raise SystemExit(1)
+          PY
+          ls -lh dist
+
+      - name: Publish GitHub Release five-games-v1.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: five-games-v1.0.0
+          name: Five iOS Test Games v1.0.0
+          make_latest: false
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: dist/*.ipa
+          body: |
+            Unsigned arm64 IPA packages for five standalone iOS test games.
+            - 1_动作_影刃破阵.ipa (ShadowBlade / com.hsgame.shadowblade)
+            - 2_射击_星海突击.ipa (StarStrike / com.hsgame.starstrike)
+            - 3_角色扮演_青云问道录.ipa (QingyunRPG / com.hsgame.qingyunrpg)
+            - 4_策略_铁壁防线.ipa (IronBastion / com.hsgame.ironbastion)
+            - 5_冒险_迷雾古宅.ipa (MistManor / com.hsgame.mistmanor)

@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>青云问道录</title>
+  <style>
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1410; touch-action:none; -webkit-user-select:none; user-select:none; }
+    canvas { display:block; width:100%; height:100%; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const ART = {
+    title: loadImg('art/title.png'),
+    world: loadImg('art/world_qingyun.png'),
+    battle: loadImg('art/battle_valley.png'),
+    elder: loadImg('art/npc_elder.png'),
+    herbalist: loadImg('art/npc_herbalist.png'),
+    demon: loadImg('art/demon_boss.png'),
+    tiles: loadImg('art/tileset.png'),
+  };
+  const audio = makeAudio(['menu','battle','boss','victory'], ['sfx_ui','sfx_hit','sfx_hurt','sfx_skill','sfx_pickup','sfx_win','sfx_lose','sfx_unlock']);
+  const SAVE_KEY = 'qingyun_rpg_save_v1';
+
+  const MAP = [
+    '####################',
+    '#........T.........#',
+    '#..E...............#',
+    '#........##........#',
+    '#..................#',
+    '#......H...........#',
+    '#..................#',
+    '#..........~~~~....#',
+    '#..........~~~~....#',
+    '#....B.............#',
+    '#..................#',
+    '#..............D...#',
+    '#..................#',
+    '####################',
+  ];
+  const TW = 20, TH = 14;
+
+  let W=0,H=0,DPR=1, state='title';
+  let player, quest, logMsg='';
+  let battle=null, dialog=null;
+
+  function loadImg(src){ const i=new Image(); i.src=src; return i; }
+  function makeAudio(bgmNames, sfxNames){
+    const bgm={}, sfx={}; let current=null, unlocked=false;
+    bgmNames.forEach(n=>{ const a=new Audio('audio/'+n+'.wav'); a.loop=n!=='victory'; a.preload='auto'; bgm[n]=a; });
+    sfxNames.forEach(n=>{ const a=new Audio('audio/'+n+'.wav'); a.preload='auto'; sfx[n]=a; });
+    return {
+      unlock(){ if(unlocked) return; unlocked=true; Object.values(bgm).forEach(a=>{ a.play().then(()=>{a.pause(); a.currentTime=0;}).catch(()=>{}); }); },
+      bgm(name){ if(current && current!==bgm[name]) current.pause(); current=bgm[name]; if(!current) return; current.volume=0.5; current.play().catch(()=>{}); },
+      play(name){ const src=sfx[name]; if(!src) return; const a=src.cloneNode(); a.volume=0.85; a.play().catch(()=>{}); }
+    };
+  }
+  function resize(){
+    DPR=Math.min(2, window.devicePixelRatio||1);
+    W=Math.floor(window.innerWidth); H=Math.floor(window.innerHeight);
+    canvas.width=Math.floor(W*DPR); canvas.height=Math.floor(H*DPR);
+    canvas.style.width=W+'px'; canvas.style.height=H+'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  function fresh(){
+    player = { x:2, y:2, hp:42, max:42, mp:18, maxmp:18, atk:8, def:3, lv:1, exp:0, gold:12,
+      herbs:0, weapon:'木剑', armor:'布衣', potions:2, skills:['青云剑气'] };
+    quest = { elder:0, herb:0, bandit:0, demon:0 };
+    logMsg = '与青云长老交谈，踏上问道之路。';
+  }
+  function save(){
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ player, quest, logMsg }));
+    logMsg = '进度已写入本地存档。'; audio.play('sfx_unlock');
+  }
+  function load(){
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) { logMsg = '没有找到存档。'; return; }
+      const data = JSON.parse(raw); player = data.player; quest = data.quest; logMsg = '读档成功。';
+      audio.play('sfx_ui');
+    } catch(e) { logMsg = '读档失败。'; }
+  }
+  function tile(x,y){ if (y<0||x<0||y>=TH||x>=TW) return '#'; return MAP[y][x]; }
+  function blocked(x,y){ const t=tile(x,y); return t==='#' || t==='~' || t==='T'; }
+
+  function startNew(){ audio.unlock(); audio.play('sfx_ui'); audio.bgm('menu'); fresh(); state='world'; }
+  function tryMove(dx,dy){
+    if (state!=='world' || dialog || battle) return;
+    const nx=player.x+dx, ny=player.y+dy;
+    if (blocked(nx,ny)) return;
+    player.x=nx; player.y=ny;
+    const t = tile(nx,ny);
+    if (t==='E') talkElder();
+    if (t==='H') gatherHerb();
+    if (t==='B') startBattle('bandit');
+    if (t==='D') startBattle('demon');
+  }
+  function talkElder(){
+    audio.play('sfx_ui');
+    if (quest.elder===0){
+      dialog = { who:'青云长老', img:ART.elder, lines:['少年，魔气自北峰而来。','先去东林采集三株灵草，再清剿山道匪修。'], done(){ quest.elder=1; logMsg='任务：采集灵草 0/3'; } };
+    } else if (player.herbs>=3 && quest.herb===0){
+      player.herbs -= 3; quest.herb=1; player.potions += 2; player.exp += 20; maybeLevel();
+      dialog = { who:'青云长老', img:ART.elder, lines:['灵草已成丹。去击败山道匪修吧。'], done(){ logMsg='任务：击败匪修'; } };
+    } else if (quest.bandit && !quest.demon){
+      dialog = { who:'青云长老', img:ART.elder, lines:['北峰魔影已现。带上青云剑气，去吧。'], done(){ logMsg='任务：击败北峰魔主'; } };
+    } else if (quest.demon){
+      dialog = { who:'青云长老', img:ART.elder, lines:['青云重光，你已问道有成。'], done(){} };
+    } else {
+      dialog = { who:'青云长老', img:ART.elder, lines:['灵草在东林，匪修在南道。'], done(){} };
+    }
+  }
+  function gatherHerb(){
+    if (quest.elder===0){ logMsg='先去见长老。'; return; }
+    if (player.herbs>=3){ logMsg='灵草已足够。'; return; }
+    player.herbs++; audio.play('sfx_pickup'); logMsg='采集灵草 '+player.herbs+'/3';
+  }
+  function maybeLevel(){
+    while (player.exp >= player.lv*30){
+      player.exp -= player.lv*30; player.lv++; player.max += 8; player.hp=player.max; player.maxmp += 4; player.mp=player.maxmp; player.atk += 2; player.def += 1;
+      if (player.lv===2) player.weapon='青钢剑', player.atk += 3;
+      if (player.lv===3) player.armor='云纹袍', player.def += 3, player.skills.push('回春诀');
+      logMsg='境界提升至 '+player.lv+' 层！';
+    }
+  }
+  function startBattle(kind){
+    if (kind==='bandit' && quest.bandit){ logMsg='匪修已被击退。'; return; }
+    if (kind==='demon' && !quest.bandit){ logMsg='先完成长老的试炼。'; return; }
+    if (kind==='demon' && quest.demon){ logMsg='魔主已伏诛。'; return; }
+    audio.bgm(kind==='demon'?'boss':'battle');
+    const enemy = kind==='demon'
+      ? { name:'北峰魔主', hp:120, max:120, atk:14, def:5, img:ART.demon, boss:true }
+      : { name:'山道匪修', hp:36, max:36, atk:9, def:2, img:ART.herbalist, boss:false };
+    battle = { kind, enemy, turn:'player', msg:'遭遇 '+enemy.name+'！', log:[] };
+    state='battle';
+  }
+  function playerAct(act){
+    if (!battle || battle.turn!=='player') return;
+    const e = battle.enemy;
+    if (act==='atk'){
+      const dmg = Math.max(1, player.atk + Math.floor(Math.random()*4) - e.def);
+      e.hp -= dmg; audio.play('sfx_hit'); battle.msg = '你挥出'+player.weapon+'，造成 '+dmg+' 伤害。';
+    } else if (act==='skill'){
+      if (player.mp<6){ battle.msg='灵力不足。'; return; }
+      player.mp -= 6; const dmg = Math.max(4, player.atk*2 - e.def); e.hp -= dmg; audio.play('sfx_skill');
+      battle.msg='青云剑气贯穿敌身，造成 '+dmg+' 伤害。';
+    } else if (act==='heal'){
+      if (player.skills.indexOf('回春诀')<0){ battle.msg='尚未领悟回春诀。'; return; }
+      if (player.mp<5){ battle.msg='灵力不足。'; return; }
+      player.mp -= 5; player.hp=Math.min(player.max, player.hp+18); audio.play('sfx_pickup'); battle.msg='回春诀恢复气血。';
+    } else if (act==='item'){
+      if (player.potions<=0){ battle.msg='没有丹药。'; return; }
+      player.potions--; player.hp=Math.min(player.max, player.hp+22); audio.play('sfx_pickup'); battle.msg='服下回春丹。';
+    }
+    if (e.hp<=0){ winBattle(); return; }
+    battle.turn='enemy';
+    setTimeout(enemyTurn, 450);
+  }
+  function enemyTurn(){
+    if (!battle) return;
+    const e = battle.enemy;
+    const dmg = Math.max(1, e.atk + Math.floor(Math.random()*3) - player.def);
+    player.hp -= dmg; audio.play('sfx_hurt'); battle.msg = e.name+'反击，你受到 '+dmg+' 伤害。';
+    if (player.hp<=0){ player.hp=0; state='lose'; audio.play('sfx_lose'); audio.bgm('menu'); battle=null; return; }
+    battle.turn='player';
+  }
+  function winBattle(){
+    const e = battle.enemy;
+    audio.play('sfx_win');
+    player.exp += e.boss? 80 : 28; player.gold += e.boss? 40 : 10; maybeLevel();
+    if (battle.kind==='bandit'){ quest.bandit=1; player.weapon='青钢剑'; player.atk += 2; logMsg='获得青钢剑。去见长老。'; }
+    if (battle.kind==='demon'){ quest.demon=1; state='win'; audio.bgm('victory'); battle=null; return; }
+    battle=null; state='world'; audio.bgm('menu');
+  }
+
+  function drawCover(img){
+    if (!img.complete || !img.naturalWidth){ ctx.fillStyle='#102018'; ctx.fillRect(0,0,W,H); return; }
+    const ir=img.naturalWidth/img.naturalHeight, r=W/H; let dw,dh,dx,dy;
+    if (ir>r){ dh=H; dw=H*ir; dx=(W-dw)/2; dy=0; } else { dw=W; dh=W/ir; dx=0; dy=(H-dh)/2; }
+    ctx.drawImage(img,dx,dy,dw,dh);
+  }
+  function drawWorld(){
+    drawCover(ART.world);
+    ctx.fillStyle='rgba(0,20,10,0.25)'; ctx.fillRect(0,0,W,H);
+    const ts = Math.floor(Math.min((W-20)/TW, (H-150)/TH));
+    const ox = Math.floor((W - ts*TW)/2), oy = 56;
+    for (let y=0;y<TH;y++) for (let x=0;x<TW;x++){
+      const t=MAP[y][x];
+      if (ART.tiles.complete){
+        const sx = t==='#'?0 : t==='~'?128 : t==='T'?192 : 64;
+        ctx.drawImage(ART.tiles, sx, 0, 64, 64, ox+x*ts, oy+y*ts, ts, ts);
+      } else {
+        ctx.fillStyle = t==='#'?'#2a3a2a': t==='~'?'#2a5a7a': t==='T'?'#1d4a28':'#3d6b3a';
+        ctx.fillRect(ox+x*ts, oy+y*ts, ts-1, ts-1);
+      }
+      ctx.fillStyle='#fff'; ctx.font=Math.max(10, ts*0.45)+'px sans-serif'; ctx.textAlign='center';
+      if (t==='E') ctx.fillText('长', ox+x*ts+ts/2, oy+y*ts+ts*0.65);
+      if (t==='H') ctx.fillText('草', ox+x*ts+ts/2, oy+y*ts+ts*0.65);
+      if (t==='B') ctx.fillText('匪', ox+x*ts+ts/2, oy+y*ts+ts*0.65);
+      if (t==='D') ctx.fillText('魔', ox+x*ts+ts/2, oy+y*ts+ts*0.65);
+    }
+    ctx.fillStyle='#ffe08a'; ctx.beginPath(); ctx.arc(ox+player.x*ts+ts/2, oy+player.y*ts+ts/2, ts*0.32, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.font='14px sans-serif'; ctx.textAlign='left';
+    ctx.fillText('境界'+player.lv+'  气血'+player.hp+'/'+player.max+'  灵力'+player.mp+'/'+player.maxmp+'  '+player.weapon+' / '+player.armor, 12, 22);
+    ctx.fillText('灵草'+player.herbs+'  丹药'+player.potions+'  金'+player.gold+'  '+logMsg, 12, 42);
+    drawDpad();
+    drawUiBtn(W-78, H-150, '存档'); drawUiBtn(W-78, H-100, '读档');
+  }
+  function drawDpad(){
+    const cx=78, cy=H-88;
+    [['↑',0,-1,0,-36],['↓',0,1,0,36],['←',-1,0,-36,0],['→',1,0,36,0]].forEach(([lab,dx,dy,ox,oy])=>{
+      ctx.fillStyle='rgba(20,40,30,0.75)'; ctx.fillRect(cx+ox-18, cy+oy-18, 36, 36);
+      ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.font='18px sans-serif'; ctx.fillText(lab, cx+ox, cy+oy+6);
+    });
+  }
+  function drawUiBtn(x,y,label){
+    ctx.fillStyle='rgba(30,50,40,0.85)'; ctx.fillRect(x-36,y-18,72,36);
+    ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.font='14px sans-serif'; ctx.fillText(label,x,y+5);
+  }
+  function drawBattle(){
+    drawCover(ART.battle);
+    ctx.fillStyle='rgba(0,0,0,0.35)'; ctx.fillRect(0,0,W,H);
+    const e=battle.enemy;
+    if (e.img.complete) ctx.drawImage(e.img, W*0.58, H*0.16, Math.min(220,W*0.32), Math.min(220,W*0.32));
+    ctx.fillStyle='#fff'; ctx.textAlign='left'; ctx.font='16px sans-serif';
+    ctx.fillText(e.name+'  '+Math.max(0,e.hp)+'/'+e.max, W*0.58, H*0.16+Math.min(220,W*0.32)+20);
+    ctx.fillText('你  气血'+player.hp+'/'+player.max+'  灵力'+player.mp+'/'+player.maxmp, 20, 36);
+    ctx.fillText(battle.msg, 20, H*0.62);
+    const labels=[['攻击','atk'],['剑气','skill'],['回春','heal'],['丹药','item']];
+    labels.forEach((p,i)=> drawUiBtn(70+i*90, H-50, p[0]));
+  }
+  function wrapText(str,x,y,max,lh){
+    ctx.textAlign='left';
+    let line='', yy=y;
+    for (const ch of str){
+      if (ctx.measureText(line+ch).width>max){ ctx.fillText(line,x,yy); line=ch; yy+=lh; }
+      else line+=ch;
+    }
+    ctx.fillText(line,x,yy);
+  }
+  function drawDialog(){
+    ctx.fillStyle='rgba(8,12,10,0.82)'; ctx.fillRect(16, H*0.62, W-32, H*0.32);
+    if (dialog.img && dialog.img.complete) ctx.drawImage(dialog.img, 28, H*0.64, 72, 72);
+    ctx.fillStyle='#ffe7a8'; ctx.font='16px sans-serif'; ctx.textAlign='left';
+    ctx.fillText(dialog.who, 112, H*0.66);
+    ctx.fillStyle='#fff';
+    wrapText(dialog.lines[dialog.i||0], 112, H*0.70, W-140, 20);
+    ctx.fillText('点击继续', W-100, H*0.90);
+  }
+  function draw(){
+    if (state==='title'){
+      drawCover(ART.title);
+      ctx.fillStyle='rgba(0,0,0,0.4)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle='#f4e6c8'; ctx.textAlign='center'; ctx.font='bold 40px sans-serif'; ctx.fillText('青云问道录', W/2, H*0.42);
+      ctx.font='18px sans-serif'; ctx.fillText('探索 · 对话 · 回合战斗 · 本地存档', W/2, H*0.50);
+      ctx.fillStyle='#ffe08a'; ctx.font='22px sans-serif'; ctx.fillText('点击开始新的问道', W/2, H*0.60);
+      ctx.fillStyle='#ddd'; ctx.font='16px sans-serif'; ctx.fillText('也可先读档', W/2, H*0.68);
+      return;
+    }
+    if (state==='world') drawWorld();
+    if (state==='battle') drawBattle();
+    if (dialog) drawDialog();
+    if (state==='win' || state==='lose'){
+      ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(0,H*0.4,W,90);
+      ctx.fillStyle='#ffe7a8'; ctx.textAlign='center'; ctx.font='bold 28px sans-serif';
+      ctx.fillText(state==='win'?'魔主伏诛，青云问道成功':'道心受损，点击返回', W/2, H*0.4+54);
+    }
+  }
+
+  function handle(x,y){
+    audio.unlock();
+    if (state==='title'){
+      if (y>H*0.64) { load(); if (player) { state='world'; audio.bgm('menu'); } }
+      else startNew();
+      return;
+    }
+    if (state==='win' || state==='lose'){ state='title'; battle=null; dialog=null; audio.bgm('menu'); return; }
+    if (dialog){
+      dialog.i = (dialog.i||0)+1;
+      if (dialog.i >= dialog.lines.length){ const d=dialog.done; dialog=null; d && d(); }
+      return;
+    }
+    if (state==='battle'){
+      const acts=['atk','skill','heal','item'];
+      for (let i=0;i<4;i++){ if (Math.abs(x-(70+i*90))<40 && Math.abs(y-(H-50))<22) playerAct(acts[i]); }
+      return;
+    }
+    if (state==='world'){
+      if (Math.abs(x-(W-78))<40 && Math.abs(y-(H-150))<22){ save(); return; }
+      if (Math.abs(x-(W-78))<40 && Math.abs(y-(H-100))<22){ load(); return; }
+      const cx=78, cy=H-88;
+      if (Math.hypot(x-cx, y-(cy-36))<24) tryMove(0,-1);
+      else if (Math.hypot(x-cx, y-(cy+36))<24) tryMove(0,1);
+      else if (Math.hypot(x-(cx-36), y-cy)<24) tryMove(-1,0);
+      else if (Math.hypot(x-(cx+36), y-cy)<24) tryMove(1,0);
+    }
+  }
+  canvas.addEventListener('touchstart', e=>{ e.preventDefault(); const t=e.changedTouches[0]; handle(t.clientX,t.clientY); }, {passive:false});
+  canvas.addEventListener('mousedown', e=> handle(e.clientX,e.clientY));
+  window.addEventListener('keydown', e=>{
+    if (e.key==='ArrowUp') tryMove(0,-1);
+    if (e.key==='ArrowDown') tryMove(0,1);
+    if (e.key==='ArrowLeft') tryMove(-1,0);
+    if (e.key==='ArrowRight') tryMove(1,0);
+  });
+
+  audio.bgm('menu');
+  function loop(){ draw(); requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
