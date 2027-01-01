@@ -28,7 +28,8 @@ jobs:
           "$RUNNER_TEMP/five-games-venv/bin/python" -c "import PIL, numpy; print('pillow', PIL.__version__, 'numpy', numpy.__version__)"
 
       - name: Generate original art, icons, and WAV audio
-        run: "$RUNNER_TEMP/five-games-venv/bin/python" -u five-games/generate_assets.py
+        run: |
+          "$RUNNER_TEMP/five-games-venv/bin/python" -u five-games/generate_assets.py
 
       - name: Build and package five unsigned IPAs
         run: |
