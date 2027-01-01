@@ -20,14 +20,15 @@ jobs:
       - name: Install XcodeGen and Python deps
         run: |
           brew install xcodegen
-          python3 -m pip install --upgrade pip
-          python3 -m pip install pillow numpy
+          python3 -m venv "$RUNNER_TEMP/five-games-venv"
+          "$RUNNER_TEMP/five-games-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/five-games-venv/bin/python" -m pip install pillow numpy
           xcodebuild -version
           xcodegen --version
-          python3 -c "import PIL, numpy; print('pillow', PIL.__version__, 'numpy', numpy.__version__)"
+          "$RUNNER_TEMP/five-games-venv/bin/python" -c "import PIL, numpy; print('pillow', PIL.__version__, 'numpy', numpy.__version__)"
 
       - name: Generate original art, icons, and WAV audio
-        run: python3 -u five-games/generate_assets.py
+        run: "$RUNNER_TEMP/five-games-venv/bin/python" -u five-games/generate_assets.py
 
       - name: Build and package five unsigned IPAs
         run: |
